@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
+<title>Call Assistant</title>
+<link rel="manifest" href="/manifest.json" />
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #0f1115;
+    color: #f2f2f2;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 24px 16px 40px;
+  }
+  h1 {
+    font-size: 20px;
+    font-weight: 600;
+    margin: 16px 0 24px;
+    color: #f2f2f2;
+  }
+  .card {
+    width: 100%;
+    max-width: 420px;
+    background: #1a1d24;
+    border-radius: 16px;
+    padding: 20px;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+  }
+  textarea {
+    width: 100%;
+    min-height: 90px;
+    background: #0f1115;
+    color: #f2f2f2;
+    border: 1px solid #2a2e38;
+    border-radius: 10px;
+    padding: 12px;
+    font-size: 16px;
+    resize: vertical;
+    font-family: inherit;
+  }
+  textarea:focus { outline: 2px solid #5b8cff; border-color: transparent; }
+  button {
+    width: 100%;
+    margin-top: 14px;
+    padding: 14px;
+    font-size: 16px;
+    font-weight: 600;
+    border: none;
+    border-radius: 10px;
+    background: #5b8cff;
+    color: white;
+    cursor: pointer;
+  }
+  button:disabled { background: #3a3f4b; cursor: not-allowed; }
+  button:active:not(:disabled) { transform: scale(0.98); }
+  .status {
+    margin-top: 16px;
+    font-size: 14px;
+    padding: 12px;
+    border-radius: 10px;
+    display: none;
+    line-height: 1.5;
+  }
+  .status.show { display: block; }
+  .status.success { background: #16321f; color: #7fe0a0; }
+  .status.error { background: #3a1a1a; color: #ff8a8a; }
+  .status.loading { background: #1e2a3a; color: #7fb4ff; }
+  .examples {
+    margin-top: 20px;
+    font-size: 13px;
+    color: #8a8f9c;
+    line-height: 1.6;
+  }
+  .examples b { color: #b0b5c2; }
+</style>
+</head>
+<body>
+  <h1>📞 Call Assistant</h1>
+  <div class="card">
+    <label style="font-size:13px;color:#8a8f9c;display:block;margin-bottom:6px;">Call who?</label>
+    <input id="nameInput" type="text" placeholder="e.g. mummy" autofocus
+      style="width:100%;padding:12px;font-size:16px;background:#0f1115;color:#f2f2f2;border:1px solid #2a2e38;border-radius:10px;font-family:inherit;" />
+
+    <label style="font-size:13px;color:#8a8f9c;display:block;margin:14px 0 6px;">Message to deliver</label>
+    <textarea id="messageInput" placeholder="e.g. I am coming in 5 minutes"></textarea>
+
+    <button id="callBtn" onclick="placeCall()">Make the call</button>
+    <div id="status" class="status"></div>
+    <div id="result" style="display:none;margin-top:16px;padding:14px;background:#0f1115;border:1px solid #2a2e38;border-radius:10px;font-size:14px;line-height:1.6;white-space:pre-wrap;"></div>
+  </div>
+
+  <script>
+    let pollTimer = null;
+
+    async function placeCall() {
+      const nameInput = document.getElementById('nameInput');
+      const messageInput = document.getElementById('messageInput');
+      const btn = document.getElementById('callBtn');
+      const status = document.getElementById('status');
+      const resultBox = document.getElementById('result');
+      const contactName = nameInput.value.trim();
+      const message = messageInput.value.trim();
+
+      if (!contactName || !message) {
+        status.className = 'status error show';
+        status.textContent = 'Fill in both the name and the message.';
+        return;
+      }
+
+      resultBox.style.display = 'none';
+      if (pollTimer) clearInterval(pollTimer);
+
+      btn.disabled = true;
+      btn.textContent = 'Calling...';
+      status.className = 'status loading show';
+      status.textContent = 'Placing the call...';
+
+      try {
+        const res = await fetch('/command/direct', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ contactName, message }),
+        });
+        const data = await res.json();
+
+        if (res.ok) {
+          status.className = 'status success show';
+          status.textContent = `Calling ${data.contactName}: "${data.message}" — waiting for the call to finish...`;
+          messageInput.value = '';
+          pollForResult(data.callSid, btn, status, resultBox);
+        } else {
+          status.className = 'status error show';
+          status.textContent = data.error || 'Something went wrong.';
+          btn.disabled = false;
+          btn.textContent = 'Make the call';
+        }
+      } catch (err) {
+        status.className = 'status error show';
+        status.textContent = 'Could not reach the server: ' + err.message;
+        btn.disabled = false;
+        btn.textContent = 'Make the call';
+      }
+    }
+
+    function pollForResult(callSid, btn, status, resultBox) {
+      pollTimer = setInterval(async () => {
+        try {
+          const res = await fetch(`/call-status/${callSid}`);
+          const data = await res.json();
+          if (data.status === 'done') {
+            clearInterval(pollTimer);
+            status.className = 'status success show';
+            status.textContent = `Call with ${data.calleeName} finished.`;
+            const transcriptText = data.transcript
+              .map(t => `${t.role === 'assistant' ? 'Assistant' : data.calleeName}: ${t.content}`)
+              .join('\n');
+            resultBox.style.display = 'block';
+            resultBox.textContent = `Summary: ${data.summary}\n\n--- Transcript ---\n${transcriptText}`;
+            btn.disabled = false;
+            btn.textContent = 'Make the call';
+          }
+        } catch (err) {
+          // keep polling silently, transient network hiccup
+        }
+      }, 3000);
+    }
+
+    document.getElementById('messageInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        placeCall();
+      }
+    });
+  </script>
+</body>
+</html>
